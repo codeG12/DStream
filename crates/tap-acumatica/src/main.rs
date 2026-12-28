@@ -24,11 +24,19 @@ enum Commands {
     /// Print the catalog of available streams (no connection needed).
     Discover,
 
-    /// Sync data from Acumatica and output JSONL to stdout.
+    /// Sync data from Acumatica and publish batched envelopes to NATS.
     Sync {
         /// Path to the JSON config file.
         #[arg(short, long)]
         config: String,
+
+        /// Override source connector ID in Postgres.
+        #[arg(long)]
+        source_connector_id: Option<i32>,
+
+        /// Override target connector ID in Postgres.
+        #[arg(long)]
+        target_connector_id: Option<i32>,
     },
 }
 
@@ -36,7 +44,6 @@ enum Commands {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    // Initialise tracing
     let log_level = if cli.verbose { "debug" } else { "info" };
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -44,16 +51,20 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(log_level)),
         )
         .with_target(false)
-        .with_writer(std::io::stderr) // logs go to stderr, data to stdout
+        .with_writer(std::io::stderr)
         .init();
 
     match cli.command {
         Commands::Discover => {
             tap::discover().await?;
         }
-        Commands::Sync { config } => {
+        Commands::Sync {
+            config,
+            source_connector_id,
+            target_connector_id,
+        } => {
             let cfg = AcumaticaConfig::from_file(&config)?;
-            tap::sync(cfg).await?;
+            tap::sync(cfg, source_connector_id, target_connector_id).await?;
         }
     }
 

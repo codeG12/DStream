@@ -1,8 +1,9 @@
 use crate::cli::commands::{CatalogAction, Commands, StateAction};
-use crate::core::protocol::catalog::Catalog;
-use crate::core::config::{TapConfig, TargetConfig};
-use crate::core::protocol::state::StateManager;
 use anyhow::{Context, Result};
+use dstreams::core::config::{TapConfig, TargetConfig};
+use dstreams::core::db;
+use dstreams::core::protocol::catalog::Catalog;
+use dstreams::core::protocol::state::StateManager;
 use std::fs;
 use std::path::Path;
 
@@ -44,7 +45,19 @@ pub async fn run(command: Commands) -> Result<()> {
         } => run_target(&config, input.as_deref(), state.as_deref()).await,
         Commands::State { action } => run_state_action(action).await,
         Commands::Catalog { action } => run_catalog_action(action).await,
+        Commands::Migrate => run_migrate().await,
     }
+}
+
+async fn run_migrate() -> Result<()> {
+    let pool = db::client()
+        .await
+        .context("Failed to connect to Postgres")?;
+    db::run_migrations(&pool)
+        .await
+        .context("Failed to apply SQLx migrations")?;
+    tracing::info!("Database migrations applied successfully");
+    Ok(())
 }
 
 async fn run_discover(config_path: &Path, output_path: Option<&Path>) -> Result<()> {
@@ -230,10 +243,8 @@ async fn run_catalog_action(action: CatalogAction) -> Result<()> {
             for entry in &catalog.streams {
                 let status = if entry.selected { "✓" } else { " " };
                 println!(
-                    "  [{}] {} ({})",
-                    status,
-                    entry.stream,
-                    format!("{:?}", entry.replication_method)
+                    "  [{}] {} ({:?})",
+                    status, entry.stream, entry.replication_method
                 );
             }
 

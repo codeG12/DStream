@@ -70,6 +70,9 @@ pub enum Commands {
         #[command(subcommand)]
         action: CatalogAction,
     },
+
+    /// Run database schema migrations using SQLx
+    Migrate,
 }
 
 #[derive(Subcommand)]

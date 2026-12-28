@@ -1,3 +1,7 @@
 [workspace]
-members = ["crates/dstreams", "crates/tap-acumatica"]
+members = [
+    "crates/dstreams",
+    "crates/tap-acumatica",
+    "crates/target-object-store",
+]
 resolver = "2"

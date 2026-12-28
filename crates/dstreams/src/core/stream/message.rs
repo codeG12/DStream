@@ -49,12 +49,7 @@ pub struct StreamEnvelope {
 
 impl StreamEnvelope {
     /// Build a new envelope with auto-generated `id`, `created_at`, and `trace_id`.
-    pub fn new(
-        source: String,
-        stream_name: String,
-        data: Vec<Value>,
-        state: Value,
-    ) -> Self {
+    pub fn new(source: String, stream_name: String, data: Vec<Value>, state: Value) -> Self {
         Self {
             id: ulid::Ulid::new().to_string(),
             source,
@@ -75,8 +70,8 @@ impl StreamEnvelope {
 
     /// Serialize to JSON bytes for NATS publishing.
     pub fn to_bytes(&self) -> Result<bytes::Bytes> {
-        let json = serde_json::to_vec(self)
-            .map_err(|e| NatsError::DeserializeFailed(e.to_string()))?;
+        let json =
+            serde_json::to_vec(self).map_err(|e| NatsError::DeserializeFailed(e.to_string()))?;
         Ok(bytes::Bytes::from(json))
     }
 
@@ -92,5 +87,37 @@ impl StreamEnvelope {
     /// Format: `ETL.data.<stream_id>.<table_name>`
     pub fn subject(stream_id: i32, table_name: &str) -> String {
         format!("ETL.data.{}.{}", stream_id, table_name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn envelope_round_trips_through_bytes() {
+        let original = StreamEnvelope::new(
+            "tap-acumatica".to_string(),
+            "Customer".to_string(),
+            vec![json!({"CustomerID": {"value": "C001"}})],
+            json!({"bookmarks": {"Customer": {"LastModifiedDateTime": "2026-03-16T00:00:00Z"}}}),
+        )
+        .with_schema_version("1.1.0".to_string());
+
+        let bytes = original.to_bytes().expect("serialize");
+        let decoded = StreamEnvelope::from_bytes(&bytes).expect("deserialize");
+
+        assert_eq!(decoded.id, original.id);
+        assert_eq!(decoded.source, "tap-acumatica");
+        assert_eq!(decoded.stream_name, "Customer");
+        assert_eq!(decoded.schema_version, "1.1.0");
+        assert_eq!(decoded.data.len(), 1);
+        assert_eq!(decoded.trace_id, original.trace_id);
+    }
+
+    #[test]
+    fn subject_uses_expected_format() {
+        assert_eq!(StreamEnvelope::subject(42, "GLTran"), "ETL.data.42.GLTran");
     }
 }

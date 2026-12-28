@@ -13,6 +13,16 @@ impl Default for NatsConfig {
     }
 }
 
+impl NatsConfig {
+    /// Build a [`NatsConfig`] from the `NATS_URL` environment variable,
+    /// falling back to `nats://localhost:4222`.
+    pub fn from_env() -> Self {
+        let server_url =
+            std::env::var("NATS_URL").unwrap_or_else(|_| "nats://localhost:4222".to_string());
+        Self { server_url }
+    }
+}
+
 /// Thin wrapper around the async-nats client.
 #[derive(Clone)]
 pub struct NatsClient {
@@ -39,10 +49,7 @@ impl NatsClient {
         Ok(())
     }
 
-    pub async fn subscribe(
-        &self,
-        subject: &str,
-    ) -> Result<async_nats::Subscriber> {
+    pub async fn subscribe(&self, subject: &str) -> Result<async_nats::Subscriber> {
         let subscriber = self
             .client
             .subscribe(subject.to_string())

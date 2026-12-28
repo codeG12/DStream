@@ -24,7 +24,7 @@ pub trait TapSync: Send + Sync {
 #[async_trait]
 pub trait TapState: Send + Sync {
     async fn get_state(&self) -> Result<Value>;
-    async fn set_state(&mut self, state: Value) -> Result<()> {
+    async fn set_state(&mut self, _state: Value) -> Result<()> {
         Ok(())
     }
 }

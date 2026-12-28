@@ -207,3 +207,33 @@ impl Drop for StateManager {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tempfile::tempdir;
+
+    #[test]
+    fn state_manager_save_load_and_clear() {
+        let dir = tempdir().expect("tempdir");
+        let state_path = dir.path().join("state.json");
+
+        let mut mgr = StateManager::new(&state_path);
+        mgr.set_bookmark("users".to_string(), json!({"updated_at": "2026-03-16"}));
+        assert!(mgr.is_dirty());
+        mgr.save().expect("save state");
+        assert!(!mgr.is_dirty());
+
+        let mut reloaded = StateManager::new(&state_path);
+        reloaded.load().expect("load state");
+        assert_eq!(
+            reloaded.get_bookmark("users").map(|b| &b.value),
+            Some(&json!({"updated_at": "2026-03-16"}))
+        );
+
+        reloaded.clear();
+        reloaded.save().expect("save cleared state");
+        assert!(reloaded.get_bookmark("users").is_none());
+    }
+}

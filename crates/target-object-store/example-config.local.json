@@ -1,0 +1,9 @@
+{
+  "backend": {
+    "type": "local",
+    "path": "./data/lake"
+  },
+  "format": "jsonl",
+  "prefix": "raw/dstream",
+  "partition_by_date": true
+}

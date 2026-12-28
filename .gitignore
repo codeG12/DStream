@@ -1,2 +1,23 @@
+# Rust build output
 /target
-/DStreams.canvas
+
+# Environment & secrets
+.env
+*.env.local
+
+# IDE / OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Python artifacts
+__pycache__/
+*.pyc
+
+# Local runtime artifacts
+catalog.json
+state.json
+*.jsonl
+*.log
+DStreams.canvas

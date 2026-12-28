@@ -1,15 +1,15 @@
 use anyhow::{Context, Result};
-use reqwest::blocking::Client;
+use reqwest::Client;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
 use crate::config::AcumaticaConfig;
 
-/// Synchronous Acumatica REST API client.
+/// Async Acumatica REST API client.
 ///
-/// Uses `reqwest::blocking::Client` with a cookie jar so that the
-/// session cookie returned by `/entity/auth/login` is automatically
-/// sent with every subsequent request.
+/// Uses `reqwest::Client` with a cookie jar so that the session cookie
+/// returned by `/entity/auth/login` is automatically sent with every
+/// subsequent request without blocking Tokio worker threads.
 pub struct AcumaticaClient {
     config: AcumaticaConfig,
     http: Client,
@@ -17,7 +17,7 @@ pub struct AcumaticaClient {
 }
 
 impl AcumaticaClient {
-    /// Create a new client from config.  Does **not** log in yet.
+    /// Create a new client from config. Does **not** log in yet.
     pub fn new(config: AcumaticaConfig) -> Result<Self> {
         let jar = Arc::new(reqwest::cookie::Jar::default());
         let http = Client::builder()
@@ -33,11 +33,8 @@ impl AcumaticaClient {
         })
     }
 
-    // ── Authentication ──────────────────────────────────────────────────
-
     /// Log in to the Acumatica instance.
-    /// Session cookie is stored automatically by the cookie jar.
-    pub fn login(&mut self) -> Result<()> {
+    pub async fn login(&mut self) -> Result<()> {
         let url = self.config.login_url();
         let mut body = json!({
             "name": self.config.username,
@@ -56,16 +53,13 @@ impl AcumaticaClient {
             .header("Content-Type", "application/json")
             .json(&body)
             .send()
+            .await
             .with_context(|| format!("Login request failed for {}", url))?;
 
         let status = resp.status();
         if !status.is_success() {
-            let body_text = resp.text().unwrap_or_default();
-            anyhow::bail!(
-                "Login failed with HTTP {} — {}",
-                status.as_u16(),
-                body_text
-            );
+            let body_text = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Login failed with HTTP {} — {}", status.as_u16(), body_text);
         }
 
         self.logged_in = true;
@@ -74,32 +68,25 @@ impl AcumaticaClient {
     }
 
     /// Log out (best-effort).
-    pub fn logout(&mut self) {
+    pub async fn logout(&mut self) {
         if !self.logged_in {
             return;
         }
         let url = self.config.logout_url();
-        tracing::info!("Logging out");
-        let _ = self.http.post(&url).send();
+        tracing::info!("Logging out of Acumatica");
+        let _ = self.http.post(&url).send().await;
         self.logged_in = false;
     }
 
-    // ── Entity Retrieval ────────────────────────────────────────────────
-
-    /// Fetch a single page of an entity.
-    ///
-    /// Returns the JSON array of records.
-    pub fn get_entity_page(
+    /// Fetch a single page of an entity using `$top` / `$skip` pagination.
+    pub async fn get_entity_page(
         &self,
         entity_name: &str,
         skip: usize,
         top: usize,
     ) -> Result<Vec<Value>> {
         let base = self.config.entity_base_url();
-        let url = format!(
-            "{}/{}?$top={}&$skip={}",
-            base, entity_name, top, skip,
-        );
+        let url = format!("{}/{}?$top={}&$skip={}", base, entity_name, top, skip);
 
         tracing::debug!(url = %url, "Fetching entity page");
 
@@ -108,11 +95,12 @@ impl AcumaticaClient {
             .get(&url)
             .header("Accept", "application/json")
             .send()
+            .await
             .with_context(|| format!("GET {} failed", url))?;
 
         let status = resp.status();
         if !status.is_success() {
-            let body_text = resp.text().unwrap_or_default();
+            let body_text = resp.text().await.unwrap_or_default();
             anyhow::bail!(
                 "GET {} returned HTTP {} — {}",
                 entity_name,
@@ -121,7 +109,7 @@ impl AcumaticaClient {
             );
         }
 
-        let body: Value = resp.json().context("Failed to parse response JSON")?;
+        let body: Value = resp.json().await.context("Failed to parse response JSON")?;
 
         // Acumatica returns either a JSON array directly,
         // or an object with a "value" key containing the array (OData style).
@@ -130,21 +118,20 @@ impl AcumaticaClient {
         } else if let Some(arr) = body.get("value").and_then(|v| v.as_array()) {
             arr.clone()
         } else {
-            // Single-record response — wrap in vec
             vec![body]
         };
 
         Ok(records)
     }
 
-    /// Fetch **all** records for an entity, paginating with $top / $skip.
-    pub fn get_all_entity_records(&self, entity_name: &str) -> Result<Vec<Value>> {
+    /// Fetch all records for an entity, paginating with `$top` / `$skip`.
+    pub async fn get_all_entity_records(&self, entity_name: &str) -> Result<Vec<Value>> {
         let page_size = self.config.page_size;
         let mut all_records: Vec<Value> = Vec::new();
         let mut skip: usize = 0;
 
         loop {
-            let page = self.get_entity_page(entity_name, skip, page_size)?;
+            let page = self.get_entity_page(entity_name, skip, page_size).await?;
             let count = page.len();
             tracing::info!(
                 entity = entity_name,
@@ -160,7 +147,6 @@ impl AcumaticaClient {
             all_records.extend(page);
             skip += page_size;
 
-            // If we got fewer records than the page size, we're done.
             if count < page_size {
                 break;
             }
@@ -172,11 +158,5 @@ impl AcumaticaClient {
             "Finished fetching all records"
         );
         Ok(all_records)
-    }
-}
-
-impl Drop for AcumaticaClient {
-    fn drop(&mut self) {
-        self.logout();
     }
 }

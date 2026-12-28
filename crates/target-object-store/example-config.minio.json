@@ -1,0 +1,12 @@
+{
+  "backend": {
+    "type": "s3",
+    "bucket": "dstream-lake",
+    "region": "us-east-1",
+    "endpoint": "http://localhost:9000",
+    "allow_http": true
+  },
+  "format": "jsonl",
+  "prefix": "raw/dstream",
+  "partition_by_date": true
+}

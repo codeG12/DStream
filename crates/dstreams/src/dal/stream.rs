@@ -39,9 +39,8 @@ pub async fn list_by_connector(pool: &PgPool, connector_id: i32) -> sqlx::Result
         "#,
     )
     .bind(connector_id)
-    .fetch_optional(pool)
+    .fetch_all(pool)
     .await
-    .map(|opt| opt.into_iter().collect())
 }
 
 pub async fn update_sync_status(

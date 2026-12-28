@@ -1,9 +1,9 @@
-pub mod nats;
-pub mod message;
-pub mod writer;
 pub mod listener;
+pub mod message;
+pub mod nats;
+pub mod writer;
 
-pub use nats::*;
-pub use message::*;
-pub use writer::*;
 pub use listener::*;
+pub use message::*;
+pub use nats::*;
+pub use writer::*;

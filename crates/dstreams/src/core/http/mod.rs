@@ -1,7 +1,7 @@
 pub mod client;
-pub mod types;
 pub mod pagination;
+pub mod types;
 
 pub use client::*;
-pub use types::*;
 pub use pagination::*;
+pub use types::*;

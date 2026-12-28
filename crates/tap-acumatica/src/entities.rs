@@ -6,10 +6,12 @@ use serde_json::Value;
 
 /// A wrapper for an Acumatica field, e.g. `{ "value": "ABCCOMP" }`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(dead_code)]
 pub struct Field<T> {
     pub value: T,
 }
 
+#[allow(dead_code)]
 impl<T> Field<T> {
     pub fn into_inner(self) -> T {
         self.value
@@ -24,6 +26,7 @@ impl<T> Field<T> {
 /// `extra`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[allow(dead_code)]
 pub struct BusinessAccount {
     #[serde(default)]
     pub business_account_i_d: Option<Field<String>>,
@@ -58,6 +61,7 @@ pub struct BusinessAccount {
 /// Nested `MainContact` detail object.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[allow(dead_code)]
 pub struct MainContact {
     #[serde(default)]
     pub display_name: Option<Field<String>>,
@@ -78,6 +82,7 @@ pub struct MainContact {
 /// Nested `Address` within a contact.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[allow(dead_code)]
 pub struct Address {
     #[serde(default)]
     pub address_line1: Option<Field<String>>,
@@ -115,12 +120,10 @@ pub struct StreamDef {
 
 /// All streams currently supported by this tap.
 pub fn supported_streams() -> Vec<StreamDef> {
-    vec![
-        StreamDef {
-            stream_name: "business_accounts",
-            entity_name: "BusinessAccount",
-            key_properties: &["BusinessAccountID"],
-            replication_key: Some("LastModifiedDateTime"),
-        },
-    ]
+    vec![StreamDef {
+        stream_name: "business_accounts",
+        entity_name: "BusinessAccount",
+        key_properties: &["BusinessAccountID"],
+        replication_key: Some("LastModifiedDateTime"),
+    }]
 }

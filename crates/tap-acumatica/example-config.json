@@ -1,9 +1,21 @@
 {
-  "instance_url": "https://yourcompany.acumatica.com",
-  "username": "admin",
+  "instance_url": "https://mycompany.acumatica.com",
+  "username": "api-user",
   "password": "your-password-here",
-  "tenant": "YourCompany",
+  "tenant": null,
   "endpoint_name": "Default",
   "endpoint_version": "24.200.001",
-  "page_size": 100
+  "page_size": 100,
+  "batch_size": 500,
+  "source_connector_id": 1,
+  "target_connector_id": 2,
+  "tables": {
+    "Customer": {
+      "orderby_columns": ["LastModifiedDateTime"],
+      "filter_conditions": "",
+      "key_properties": ["CustomerID"],
+      "replication_method": "INCREMENTAL",
+      "valid_replication_keys": "LastModifiedDateTime"
+    }
+  }
 }

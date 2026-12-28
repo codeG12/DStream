@@ -1,8 +1,8 @@
 pub mod config;
+pub mod db;
 pub mod errors;
 pub mod traits;
-pub mod db;
 
-pub mod stream;
-pub mod protocol;
 pub mod http;
+pub mod protocol;
+pub mod stream;

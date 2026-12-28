@@ -180,3 +180,46 @@ impl TargetConfig {
 fn default_batch_size() -> usize {
     1000
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tap_config_validates_required_fields() {
+        let valid = TapConfig {
+            name: "my-tap".to_string(),
+            tap_type: "rest-api".to_string(),
+            connection: ConnectionConfig::Url {
+                url: "https://example.com".to_string(),
+            },
+            auth: None,
+            streams: None,
+            properties: HashMap::new(),
+        };
+        assert!(valid.validate().is_ok());
+
+        let mut missing_name = valid.clone();
+        missing_name.name.clear();
+        assert!(missing_name.validate().is_err());
+
+        let mut missing_type = valid;
+        missing_type.tap_type.clear();
+        assert!(missing_type.validate().is_err());
+    }
+
+    #[test]
+    fn target_config_rejects_zero_batch_size() {
+        let cfg = TargetConfig {
+            name: "obj-store".to_string(),
+            target_type: "object-store".to_string(),
+            connection: ConnectionConfig::FilePath {
+                path: "./out".to_string(),
+            },
+            auth: None,
+            batch_size: 0,
+            properties: HashMap::new(),
+        };
+        assert!(cfg.validate().is_err());
+    }
+}

@@ -1,302 +1,152 @@
 # DStream
 
-A Rust-based ETL (Extract, Transform, Load) framework inspired by Singer, featuring tap (source) and target (destination) connectors with a clean streaming protocol.
+A modular, Singer-inspired ETL framework written in Rust. DStream separates **taps** (source connectors) from **targets** (destination connectors) over a NATS streaming protocol, backed by Postgres for metadata/state and Apache `object_store` for data-lake writes.
 
-## Features
-
-- **Modular Architecture**: Separate tap and target connectors
-- **Streaming Protocol**: Efficient message-based data transfer using Apache Arrow
-- **State Management**: Built-in state tracking for incremental extractions
-- **Catalog Discovery**: Automatic schema discovery and stream selection
-- **Type-Safe**: Leverages Rust's type system for reliability
-- **Async/Await**: Built on Tokio for high-performance async I/O
-
-## Installation
-
-### From Source
-
-```bash
-git clone <repository-url>
-cd DStream
-cargo build --release
+```mermaid
+flowchart LR
+    AC["Acumatica ERP"] --> TAP["tap-acumatica"]
+    TAP -->|"StreamEnvelope batches"| NATS["NATS<br/>ETL.data.&lt;stream_id&gt;.&lt;table&gt;"]
+    NATS --> OBJ["target-object-store"]
+    OBJ --> DEST["Local FS / AWS S3 / MinIO / R2"]
+    TAP -.->|"stream metadata"| PG["Postgres (SQLx)"]
+    OBJ -.->|"state bookmark<br/>(post-write)"| PG
 ```
 
-The binary will be available at `target/release/dstreams`.
+## Workspace Crates
 
-### Add to PATH
+| Crate | Binary | Purpose |
+| --- | --- | --- |
+| `crates/dstreams` | `dstreams` | Core config/protocol types, NATS `StreamWriter`/`StreamListener`, pooled HTTP client, SQLx Postgres DAL & migrations, and CLI |
+| `crates/tap-acumatica` | `tap-acumatica` | Async Acumatica ERP REST tap with cookie-session auth, `$top`/`$skip` pagination, and batched NATS publishing |
+| `crates/target-object-store` | `target-object-store` | Object-store target powered by Apache `object_store` (Local filesystem, AWS S3, MinIO, Cloudflare R2) with Hive-style partitioning and post-write state persistence |
 
-```bash
-cargo install --path .
-```
+## Current Status
+
+| Component | Status |
+| --- | --- |
+| SQLx schema & migrations (`migrations/0001_initial.sql`) | Ready |
+| NATS wire protocol (`StreamEnvelope`, `StreamWriter::write_batched`, `StreamListener`) | Ready |
+| `dstreams` CLI (`migrate`, `state`, `catalog`, config validation) | Ready (`discover`/`sync`/`tap`/`target` subcommands are framework stubs; use connector binaries directly) |
+| `tap-acumatica` (async `reqwest` + chunked NATS publishing) | Ready |
+| `target-object-store` (Local FS & S3/MinIO/R2, `jsonl`/`json`) | Ready |
+| `target-postgres`, Parquet output, `tap-postgres` / `tap-faker` | Planned |
 
 ## Quick Start
 
-### 1. Discover Available Streams
+### 1. Build the workspace
 
 ```bash
-dstreams discover -c examples/tap-config.json -o catalog.json
+cargo build --workspace
 ```
 
-### 2. Run a Full Sync
+### 2. Try `target-object-store` locally (no Docker required)
+
+Upload a sample JSON/JSONL payload straight to a local directory:
 
 ```bash
-dstreams sync \
-  --tap-config examples/tap-config.json \
-  --target-config examples/target-config.json \
-  --catalog catalog.json \
-  --state state.json
+echo '[{"id":1,"name":"alice"},{"id":2,"name":"bob"}]' | \
+  cargo run -p target-object-store -- write \
+    --config crates/target-object-store/example-config.local.json \
+    --table users \
+    --stream-id 1 \
+    --input -
 ```
 
-### 3. Run Tap Only
+This writes a Hive-partitioned file under `./data/lake/raw/dstream/users/dt=YYYY-MM-DD/stream_id=1/<ulid>.jsonl` and prints the object key.
+
+### 3. Run the full local infrastructure stack (Postgres + NATS + MinIO)
 
 ```bash
-dstreams tap -c examples/tap-config.json --catalog catalog.json -o data.jsonl
+cp .env.example .env
+docker compose up -d
 ```
 
-### 4. Run Target Only
+Services:
+- **Postgres**: `localhost:5432` (`dstream` / `dstream`)
+- **NATS**: `localhost:4222` (monitoring: `http://localhost:8222`)
+- **MinIO S3 API**: `http://localhost:9000` (console: `http://localhost:9001`, bucket `dstream-lake` auto-created)
+
+Apply database migrations:
 
 ```bash
-dstreams target -c examples/target-config.json -i data.jsonl
+export DATABASE_URL=postgres://dstream:dstream@localhost:5432/dstream
+cargo run -p dstreams -- migrate
 ```
 
-## CLI Reference
+### 4. Stream from NATS to MinIO / S3
 
-### Global Flags
-
-- `-v, --verbose`: Enable verbose logging
-
-### Commands
-
-#### `discover`
-
-Discover available streams from a tap and generate a catalog.
+Start the object-store target listener:
 
 ```bash
-dstreams discover -c <TAP_CONFIG> [-o <OUTPUT>]
+export NATS_URL=nats://localhost:4222
+export AWS_ACCESS_KEY_ID=minioadmin
+export AWS_SECRET_ACCESS_KEY=minioadmin
+
+cargo run -p target-object-store -- listen \
+  --config crates/target-object-store/example-config.minio.json \
+  --stream-id 1 \
+  --table Customer \
+  --update-state
 ```
 
-**Options:**
-- `-c, --config <FILE>`: Path to tap configuration file (required)
-- `-o, --output <FILE>`: Output catalog file (default: catalog.json)
-
-**Example:**
-```bash
-dstreams discover -c tap-config.json -o my-catalog.json
-```
-
----
-
-#### `sync`
-
-Run a complete tap-to-target sync pipeline.
+Run `tap-acumatica`:
 
 ```bash
-dstreams sync --tap-config <TAP> --target-config <TARGET> [OPTIONS]
-```
+# Static catalog discovery (no ERP connection needed)
+cargo run -p tap-acumatica -- discover
 
-**Options:**
-- `--tap-config <FILE>`: Path to tap configuration (required)
-- `--target-config <FILE>`: Path to target configuration (required)
-- `--catalog <FILE>`: Path to catalog file (optional)
-- `--state <FILE>`: Path to state file (optional)
-
-**Example:**
-```bash
-dstreams sync \
-  --tap-config tap.json \
-  --target-config target.json \
-  --catalog catalog.json \
-  --state state.json
-```
-
----
-
-#### `tap`
-
-Run a tap (source) connector to extract data.
-
-```bash
-dstreams tap -c <CONFIG> [OPTIONS]
-```
-
-**Options:**
-- `-c, --config <FILE>`: Path to tap configuration (required)
-- `--catalog <FILE>`: Path to catalog file (optional)
-- `--state <FILE>`: Path to state file (optional)
-- `-o, --output <FILE>`: Output file (default: stdout)
-
-**Example:**
-```bash
-dstreams tap -c tap.json --catalog catalog.json -o output.jsonl
-```
-
----
-
-#### `target`
-
-Run a target (destination) connector to load data.
-
-```bash
-dstreams target -c <CONFIG> [OPTIONS]
-```
-
-**Options:**
-- `-c, --config <FILE>`: Path to target configuration (required)
-- `-i, --input <FILE>`: Input file (default: stdin)
-- `--state <FILE>`: Path to state file (optional)
-
-**Example:**
-```bash
-dstreams target -c target.json -i data.jsonl
-```
-
----
-
-#### `state`
-
-Manage state files.
-
-**View State:**
-```bash
-dstreams state view <STATE_FILE>
-```
-
-**Clear State:**
-```bash
-dstreams state clear <STATE_FILE>
-```
-
-**Set Bookmark:**
-```bash
-dstreams state set <STATE_FILE> <STREAM> <VALUE>
-```
-
-**Examples:**
-```bash
-dstreams state view state.json
-dstreams state clear state.json
-dstreams state set state.json users '{"updated_at":"2024-01-01"}'
-```
-
----
-
-#### `catalog`
-
-Manage catalog files.
-
-**View Catalog:**
-```bash
-dstreams catalog view <CATALOG_FILE>
-```
-
-**Select Streams:**
-```bash
-dstreams catalog select <CATALOG_FILE> <STREAM1> [STREAM2...]
-```
-
-**Deselect Streams:**
-```bash
-dstreams catalog deselect <CATALOG_FILE> <STREAM1> [STREAM2...]
-```
-
-**Examples:**
-```bash
-dstreams catalog view catalog.json
-dstreams catalog select catalog.json users orders
-dstreams catalog deselect catalog.json products
+# Extract & publish chunked envelopes to NATS
+cargo run -p tap-acumatica -- sync \
+  --config crates/tap-acumatica/example-config.json \
+  --source-connector-id 1 \
+  --target-connector-id 2
 ```
 
 ## Configuration
 
-### Tap Configuration
+### `target-object-store` (Local)
 
 ```json
 {
-  "name": "my-tap",
-  "type": "rest-api",
-  "connection": {
-    "url": "https://api.example.com"
+  "backend": {
+    "type": "local",
+    "path": "./data/lake"
   },
-  "auth": {
-    "type": "api_key",
-    "key": "your-key",
-    "header": "X-API-Key"
-  },
-  "streams": ["users", "orders"]
+  "format": "jsonl",
+  "prefix": "raw/dstream",
+  "partition_by_date": true
 }
 ```
 
-### Target Configuration
+### `target-object-store` (AWS S3 / MinIO / R2)
 
 ```json
 {
-  "name": "my-target",
-  "type": "postgres",
-  "connection": {
-    "host": "localhost",
-    "port": 5432,
-    "database": "analytics"
+  "backend": {
+    "type": "s3",
+    "bucket": "dstream-lake",
+    "region": "us-east-1",
+    "endpoint": "http://localhost:9000",
+    "allow_http": true
   },
-  "auth": {
-    "type": "basic",
-    "username": "user",
-    "password": "pass"
-  },
-  "batch_size": 1000
+  "format": "jsonl",
+  "prefix": "raw/dstream",
+  "partition_by_date": true
 }
 ```
 
-### Authentication Types
+Credentials can be provided via environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ENDPOINT_URL`) instead of placing them in config files.
 
-- `none`: No authentication
-- `api_key`: API key authentication
-- `bearer`: Bearer token authentication
-- `basic`: Basic username/password authentication
-- `oauth2`: OAuth2 authentication
+## Development & Verification
 
-### Connection Types
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
 
-- **URL-based**: `{"url": "https://..."}`
-- **Host/Port**: `{"host": "localhost", "port": 5432, "database": "db"}`
-- **File Path**: `{"path": "/path/to/file"}`
-
-## Architecture
-
-DStream follows a modular architecture with clear separation of concerns:
-
-- **Taps**: Extract data from sources (APIs, databases, files)
-- **Targets**: Load data into destinations (databases, data warehouses, files)
-- **Protocol**: Message-based communication using Apache Arrow
-- **State**: Track extraction progress for incremental syncs
-- **Catalog**: Define available streams and their schemas
-
-## Development Status
-
-This is an early-stage framework. The core infrastructure is in place, but specific tap and target connectors need to be implemented.
-
-### Implemented
-
-- ✅ Core protocol and message types
-- ✅ Configuration management
-- ✅ State management
-- ✅ Catalog system
-- ✅ CLI interface
-
-### Pending
-
-- ⏳ Tap connector implementations
-- ⏳ Target connector implementations
-- ⏳ Transformation engine
-- ⏳ Data validation
-
-## Contributing
-
-Contributions are welcome! To add a new tap or target connector:
-
-1. Implement the relevant traits from `src/core/traits.rs`
-2. Add configuration support in `src/core/config.rs`
-3. Register the connector in the CLI runner
+See [docs/architecture.md](docs/architecture.md) for the NATS envelope spec, database schema, and object key layout.
 
 ## License
 
-[Add your license here]
+MIT — see [LICENSE](LICENSE).

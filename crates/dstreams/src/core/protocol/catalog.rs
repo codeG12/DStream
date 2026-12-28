@@ -158,3 +158,31 @@ impl CatalogEntry {
 fn default_true() -> bool {
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_add_select_and_round_trip_json() {
+        let mut catalog = Catalog::new();
+        catalog.add_stream(
+            CatalogEntry::new("users".to_string(), ReplicationMethod::Incremental)
+                .with_key_properties(vec!["id".to_string()])
+                .with_replication_key("updated_at".to_string())
+                .with_selected(true),
+        );
+        catalog.add_stream(
+            CatalogEntry::new("audit_logs".to_string(), ReplicationMethod::FullTable)
+                .with_selected(false),
+        );
+
+        assert_eq!(catalog.selected_streams().len(), 1);
+        assert_eq!(catalog.selected_streams()[0].stream, "users");
+
+        let json = catalog.to_json().expect("serialize");
+        let parsed = Catalog::from_json(&json).expect("deserialize");
+        assert_eq!(parsed.streams.len(), 2);
+        assert!(parsed.get_stream("audit_logs").is_some());
+    }
+}
