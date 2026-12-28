@@ -169,7 +169,9 @@ pub fn parse_bytes(bytes: &[u8], format: InputFormat, key: &str) -> Result<Vec<V
             }
             Ok(records)
         }
-        InputFormat::Auto => anyhow::bail!("Format must be resolved before parsing '{}'", key),
+        InputFormat::Auto | InputFormat::Delta => {
+            anyhow::bail!("Use delta::read_delta_records for Delta tables and resolve Auto before parsing '{}'", key)
+        }
     }
 }
 

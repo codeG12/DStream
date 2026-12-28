@@ -2,7 +2,7 @@
 name = "target-object-store"
 version = "0.1.0"
 edition = "2021"
-description = "Object-store target connector (Local filesystem, AWS S3, MinIO, R2) for DStream"
+description = "Object-store target connector with Delta Lake (ACID Parquet) and JSONL/JSON support for DStream"
 license = "MIT"
 
 [[bin]]
@@ -14,6 +14,8 @@ dstreams = { path = "../dstreams" }
 tokio = { version = "1.0", features = ["full"] }
 futures = "0.3"
 object_store = { version = "0.11", features = ["aws"] }
+deltalake = { version = "0.22.3", features = ["s3"] }
+arrow = "53"
 bytes = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

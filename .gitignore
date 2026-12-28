@@ -4,6 +4,8 @@
 # Environment & secrets
 .env
 *.env.local
+*.license
+minio.license
 
 # IDE / OS files
 .idea/

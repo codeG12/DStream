@@ -1,0 +1,10 @@
+# Optional override for running MinIO AIStor locally with a license file.
+# Usage:
+#   MINIO_LICENSE_PATH=/path/to/minio.license docker compose -f docker-compose.yml -f docker-compose.aistor.yml up -d nats minio minio-init
+services:
+  minio:
+    image: quay.io/minio/aistor/minio:latest
+    command: server /data --console-address ":9001" --license /minio.license
+    volumes:
+      - minio_data:/data
+      - ${MINIO_LICENSE_PATH:-./minio.license}:/minio.license:ro

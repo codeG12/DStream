@@ -11,14 +11,49 @@ use dstreams::core::stream::nats::{NatsClient, NatsConfig};
 use dstreams::dal::models::UpsertState;
 use dstreams::dal::state as state_dal;
 
-use crate::config::ObjectStoreTargetConfig;
+use crate::config::{ObjectStoreTargetConfig, OutputFormat};
+use crate::delta::write_delta_batch;
 use crate::store::ObjectStoreWriter;
 
-/// Listen on NATS (`ETL.data.<stream_id>.<table_name>`) and upload each
-/// received [`StreamEnvelope`] to the configured object store.
-///
-/// When `update_state` is true, Postgres state bookmarks are persisted
-/// **after** each successful object upload.
+struct UploadStats {
+    location: String,
+    records: usize,
+    bytes: usize,
+}
+
+async fn persist_envelope(
+    config: &ObjectStoreTargetConfig,
+    file_writer: Option<&ObjectStoreWriter>,
+    stream_id: i32,
+    table_name: &str,
+    envelope: &StreamEnvelope,
+) -> Result<UploadStats> {
+    match config.format {
+        OutputFormat::Delta => {
+            let outcome = write_delta_batch(config, table_name, &envelope.data).await?;
+            Ok(UploadStats {
+                location: format!(
+                    "{} (v{}, {} files)",
+                    outcome.uri, outcome.version, outcome.files
+                ),
+                records: outcome.records,
+                bytes: 0,
+            })
+        }
+        OutputFormat::Jsonl | OutputFormat::Json => {
+            let writer = file_writer.context("ObjectStoreWriter not initialized")?;
+            let outcome = writer.write_envelope(stream_id, envelope).await?;
+            Ok(UploadStats {
+                location: outcome.key,
+                records: outcome.records,
+                bytes: outcome.bytes,
+            })
+        }
+    }
+}
+
+/// Listen on NATS (`ETL.data.<stream_id>.<table_name>`) and commit each
+/// received [`StreamEnvelope`] to Delta Lake or JSONL/JSON object storage.
 pub async fn listen(
     config: ObjectStoreTargetConfig,
     stream_id: i32,
@@ -26,7 +61,13 @@ pub async fn listen(
     max_messages: Option<usize>,
     update_state: bool,
 ) -> Result<()> {
-    let writer = ObjectStoreWriter::from_config(config)?;
+    config.validate()?;
+    let file_writer = match config.format {
+        OutputFormat::Delta => None,
+        OutputFormat::Jsonl | OutputFormat::Json => {
+            Some(ObjectStoreWriter::from_config(config.clone())?)
+        }
+    };
 
     let pool = if update_state {
         Some(
@@ -52,6 +93,7 @@ pub async fn listen(
     tracing::info!(
         stream_id,
         table = %table_name,
+        format = ?config.format,
         update_state,
         "Waiting for stream envelopes"
     );
@@ -69,16 +111,22 @@ pub async fn listen(
                 };
 
                 let envelope = envelope_res.context("Failed to decode stream envelope")?;
-                let outcome = writer
-                    .write_envelope(stream_id, &envelope)
-                    .await
-                    .context("Failed to persist envelope to object store")?;
+                let stats = persist_envelope(
+                    &config,
+                    file_writer.as_ref(),
+                    stream_id,
+                    table_name,
+                    &envelope,
+                )
+                .await
+                .context("Failed to persist envelope to object store")?;
 
                 received += 1;
-                total_records += outcome.records as u64;
-                total_bytes += outcome.bytes as u64;
+                total_records += stats.records as u64;
+                total_bytes += stats.bytes as u64;
+                tracing::debug!(location = %stats.location, records = stats.records, "Batch persisted");
 
-                // Persist state strictly AFTER a successful write to object storage.
+                // Persist state strictly AFTER a successful commit/upload.
                 if let Some(ref db_pool) = pool {
                     persist_bookmark_if_present(
                         db_pool,
@@ -109,14 +157,15 @@ pub async fn listen(
     Ok(())
 }
 
-/// Read JSONL or a JSON array from a file (or `-` for stdin) and upload it directly
-/// to the configured object store without requiring NATS or Postgres.
+/// Read JSONL or a JSON array from a file (or `-` for stdin) and write directly
+/// to Delta Lake or JSONL/JSON object storage.
 pub async fn write_from_input(
     config: ObjectStoreTargetConfig,
     stream_id: i32,
     table_name: &str,
     input: &str,
 ) -> Result<()> {
+    config.validate()?;
     let raw = if input == "-" {
         let mut buf = String::new();
         std::io::stdin()
@@ -136,9 +185,22 @@ pub async fn write_from_input(
         Value::Object(serde_json::Map::new()),
     );
 
-    let writer = ObjectStoreWriter::from_config(config)?;
-    let outcome = writer.write_envelope(stream_id, &envelope).await?;
-    println!("{}", outcome.key);
+    let file_writer = match config.format {
+        OutputFormat::Delta => None,
+        OutputFormat::Jsonl | OutputFormat::Json => {
+            Some(ObjectStoreWriter::from_config(config.clone())?)
+        }
+    };
+
+    let stats = persist_envelope(
+        &config,
+        file_writer.as_ref(),
+        stream_id,
+        table_name,
+        &envelope,
+    )
+    .await?;
+    println!("{}", stats.location);
     Ok(())
 }
 
@@ -189,7 +251,6 @@ async fn persist_bookmark_if_present(
                 .unwrap_or_else(|| val.to_string()),
         )
     }) else {
-        // Intermediate batch envelope carries no bookmark — avoid overwriting existing state.
         return Ok(());
     };
 

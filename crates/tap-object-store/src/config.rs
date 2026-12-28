@@ -1,18 +1,19 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 
-/// Configuration for the object-store source connector.
+/// Configuration for the object-store source connector (Delta Lake + JSONL/JSON/CSV).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObjectStoreSourceConfig {
     /// Storage backend (local filesystem or S3-compatible store).
     pub backend: BackendConfig,
 
-    /// Optional object prefix filter (e.g. `"raw/dstream/users"`).
+    /// Optional object prefix or relative Delta table path (e.g. `"raw/dstream/users"`).
     #[serde(default)]
     pub prefix: Option<String>,
 
-    /// Input format override (`auto`, `jsonl`, `json`, or `csv`).
+    /// Input format override (`delta`, `auto`, `jsonl`, `json`, or `csv`).
     #[serde(default)]
     pub format: InputFormat,
 }
@@ -42,6 +43,7 @@ pub enum BackendConfig {
 #[serde(rename_all = "lowercase")]
 pub enum InputFormat {
     #[default]
+    Delta,
     Auto,
     Jsonl,
     Json,
@@ -97,6 +99,74 @@ impl ObjectStoreSourceConfig {
         }
         Ok(())
     }
+
+    /// Build the Delta table URI from backend + prefix override.
+    pub fn delta_table_uri(&self, prefix_override: Option<&str>) -> String {
+        let rel = prefix_override
+            .or(self.prefix.as_deref())
+            .map(|p| p.trim_matches('/'))
+            .filter(|p| !p.is_empty());
+
+        match &self.backend {
+            BackendConfig::Local { path } => match rel {
+                Some(r) => Path::new(path).join(r).to_string_lossy().to_string(),
+                None => path.clone(),
+            },
+            BackendConfig::S3 { bucket, .. } => match rel {
+                Some(r) => format!("s3://{}/{}", bucket, r),
+                None => format!("s3://{}", bucket),
+            },
+        }
+    }
+
+    /// Build `deltalake` storage options from config + standard AWS env vars.
+    pub fn delta_storage_options(&self) -> HashMap<String, String> {
+        let mut opts = HashMap::new();
+        if let BackendConfig::S3 {
+            region,
+            endpoint,
+            access_key_id,
+            secret_access_key,
+            allow_http,
+            ..
+        } = &self.backend
+        {
+            if let Some(r) = region.clone().or_else(|| std::env::var("AWS_REGION").ok()) {
+                opts.insert("AWS_REGION".to_string(), r);
+            }
+            if let Some(ep) = endpoint
+                .clone()
+                .or_else(|| std::env::var("AWS_ENDPOINT_URL").ok())
+            {
+                opts.insert("AWS_ENDPOINT_URL".to_string(), ep);
+            }
+            if let Some(ak) = access_key_id
+                .clone()
+                .or_else(|| std::env::var("AWS_ACCESS_KEY_ID").ok())
+            {
+                opts.insert("AWS_ACCESS_KEY_ID".to_string(), ak);
+            }
+            if let Some(sk) = secret_access_key
+                .clone()
+                .or_else(|| std::env::var("AWS_SECRET_ACCESS_KEY").ok())
+            {
+                opts.insert("AWS_SECRET_ACCESS_KEY".to_string(), sk);
+            }
+            if *allow_http {
+                opts.insert("AWS_ALLOW_HTTP".to_string(), "true".to_string());
+            }
+        }
+        opts
+    }
+
+    /// Detect whether a local path contains a `_delta_log` directory.
+    pub fn is_local_delta_table(&self, prefix_override: Option<&str>) -> bool {
+        if let BackendConfig::Local { .. } = &self.backend {
+            let uri = self.delta_table_uri(prefix_override);
+            return Path::new(&uri).join("_delta_log").is_dir();
+        }
+        false
+    }
 }
 
 #[cfg(test)]
@@ -125,13 +195,34 @@ mod tests {
     }
 
     #[test]
+    fn builds_delta_uri_for_s3_and_local() {
+        let s3 = ObjectStoreSourceConfig {
+            backend: BackendConfig::S3 {
+                bucket: "lake".to_string(),
+                region: None,
+                endpoint: None,
+                access_key_id: None,
+                secret_access_key: None,
+                allow_http: false,
+            },
+            prefix: Some("/raw/users/".to_string()),
+            format: InputFormat::Delta,
+        };
+        assert_eq!(s3.delta_table_uri(None), "s3://lake/raw/users");
+        assert_eq!(
+            s3.delta_table_uri(Some("silver/orders")),
+            "s3://lake/silver/orders"
+        );
+    }
+
+    #[test]
     fn validate_rejects_empty_backend_fields() {
         let bad_local = ObjectStoreSourceConfig {
             backend: BackendConfig::Local {
                 path: "".to_string(),
             },
             prefix: None,
-            format: InputFormat::Auto,
+            format: InputFormat::Delta,
         };
         assert!(bad_local.validate().is_err());
 
@@ -145,7 +236,7 @@ mod tests {
                 allow_http: false,
             },
             prefix: None,
-            format: InputFormat::Auto,
+            format: InputFormat::Delta,
         };
         assert!(bad_s3.validate().is_err());
     }

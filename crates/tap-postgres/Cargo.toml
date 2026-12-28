@@ -2,7 +2,7 @@
 name = "tap-postgres"
 version = "0.1.0"
 edition = "2021"
-description = "Read-only PostgreSQL RDBMS source connector (tap) for DStream with schema discovery and incremental sync"
+description = "PostgreSQL RDBMS source connector powered by datafusion-table-providers and Apache Arrow"
 license = "MIT"
 
 [[bin]]
@@ -12,7 +12,10 @@ path = "src/main.rs"
 [dependencies]
 dstreams = { path = "../dstreams" }
 tokio = { version = "1.0", features = ["full"] }
-sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "json"] }
+datafusion = "44"
+datafusion-table-providers = { version = "0.2.0", features = ["postgres"] }
+arrow = "53"
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres"] }
 serde_json = "1.0"
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }

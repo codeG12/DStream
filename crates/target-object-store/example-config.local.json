@@ -3,7 +3,9 @@
     "type": "local",
     "path": "./data/lake"
   },
-  "format": "jsonl",
+  "format": "delta",
   "prefix": "raw/dstream",
-  "partition_by_date": true
+  "save_mode": "append",
+  "schema_mode": "merge",
+  "partition_columns": []
 }

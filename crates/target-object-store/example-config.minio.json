@@ -6,7 +6,9 @@
     "endpoint": "http://localhost:9000",
     "allow_http": true
   },
-  "format": "jsonl",
+  "format": "delta",
   "prefix": "raw/dstream",
-  "partition_by_date": true
+  "save_mode": "append",
+  "schema_mode": "merge",
+  "partition_columns": []
 }

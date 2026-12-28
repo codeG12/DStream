@@ -167,6 +167,9 @@ pub fn serialize_records(records: &[Value], format: OutputFormat) -> Result<Byte
                 .context("Failed to serialize records as JSON")?;
             Ok(Bytes::from(json))
         }
+        OutputFormat::Delta => {
+            anyhow::bail!("Use delta::write_delta_batch for Delta Lake output format")
+        }
     }
 }
 
@@ -205,6 +208,9 @@ mod tests {
             format: OutputFormat::Jsonl,
             prefix: Some("bronze".to_string()),
             partition_by_date: true,
+            save_mode: crate::config::DeltaSaveMode::Append,
+            schema_mode: crate::config::DeltaSchemaMode::Merge,
+            partition_columns: Vec::new(),
         };
         let writer = ObjectStoreWriter::with_store(mem.clone(), cfg);
 
@@ -245,6 +251,9 @@ mod tests {
             format: OutputFormat::Json,
             prefix: None,
             partition_by_date: false,
+            save_mode: crate::config::DeltaSaveMode::Append,
+            schema_mode: crate::config::DeltaSchemaMode::Merge,
+            partition_columns: Vec::new(),
         };
 
         let writer = ObjectStoreWriter::from_config(cfg).expect("build local writer");
