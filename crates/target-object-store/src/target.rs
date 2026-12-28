@@ -181,16 +181,16 @@ async fn persist_bookmark_if_present(
         .and_then(|m| m.as_object())
         .and_then(|m| m.iter().next());
 
-    let (bookmark_column, bookmark_value) = match bookmark {
-        Some((col, val)) => (
-            Some(col.clone()),
-            Some(
-                val.as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| val.to_string()),
-            ),
-        ),
-        None => (None, None),
+    let Some((bookmark_column, bookmark_value)) = bookmark.map(|(col, val)| {
+        (
+            col.clone(),
+            val.as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| val.to_string()),
+        )
+    }) else {
+        // Intermediate batch envelope carries no bookmark — avoid overwriting existing state.
+        return Ok(());
     };
 
     state_dal::upsert(
@@ -198,8 +198,8 @@ async fn persist_bookmark_if_present(
         UpsertState {
             stream_id,
             table_name: table_name.to_string(),
-            bookmark_column,
-            bookmark_value,
+            bookmark_column: Some(bookmark_column),
+            bookmark_value: Some(bookmark_value),
             bookmark_type: Some("string".to_string()),
             records_synced: Some(records_synced),
         },

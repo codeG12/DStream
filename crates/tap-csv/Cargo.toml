@@ -1,0 +1,24 @@
+[package]
+name = "tap-csv"
+version = "0.1.0"
+edition = "2021"
+description = "CSV file source connector (tap) for DStream with type inference and batched NATS publishing"
+license = "MIT"
+
+[[bin]]
+name = "tap-csv"
+path = "src/main.rs"
+
+[dependencies]
+dstreams = { path = "../dstreams" }
+tokio = { version = "1.0", features = ["full"] }
+csv = "1"
+serde_json = "1.0"
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+tempfile = "3.8"

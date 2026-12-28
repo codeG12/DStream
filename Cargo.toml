@@ -2,6 +2,10 @@
 members = [
     "crates/dstreams",
     "crates/tap-acumatica",
+    "crates/tap-csv",
+    "crates/tap-faker",
+    "crates/tap-object-store",
+    "crates/tap-postgres",
     "crates/target-object-store",
 ]
 resolver = "2"

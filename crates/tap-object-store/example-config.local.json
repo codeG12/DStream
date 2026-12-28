@@ -1,0 +1,8 @@
+{
+  "backend": {
+    "type": "local",
+    "path": "./data/lake"
+  },
+  "prefix": "raw/dstream",
+  "format": "auto"
+}

@@ -1,24 +1,41 @@
 # DStream
 
-A modular, Singer-inspired ETL framework written in Rust. DStream separates **taps** (source connectors) from **targets** (destination connectors) over a NATS streaming protocol, backed by Postgres for metadata/state and Apache `object_store` for data-lake writes.
+A modular, Singer-inspired ETL framework written in Rust. DStream separates **taps** (source connectors) from **targets** (destination connectors) over a NATS streaming protocol, backed by Postgres for metadata/state and Apache `object_store` for data-lake reads and writes.
 
 ```mermaid
 flowchart LR
-    AC["Acumatica ERP"] --> TAP["tap-acumatica"]
-    TAP -->|"StreamEnvelope batches"| NATS["NATS<br/>ETL.data.&lt;stream_id&gt;.&lt;table&gt;"]
-    NATS --> OBJ["target-object-store"]
-    OBJ --> DEST["Local FS / AWS S3 / MinIO / R2"]
-    TAP -.->|"stream metadata"| PG["Postgres (SQLx)"]
-    OBJ -.->|"state bookmark<br/>(post-write)"| PG
+    subgraph Taps
+        PG_SRC["tap-postgres<br/>(RDBMS)"]
+        AC["tap-acumatica<br/>(ERP REST)"]
+        CSV["tap-csv"]
+        OBJ_SRC["tap-object-store"]
+        FAKE["tap-faker"]
+    end
+
+    NATS["NATS<br/>ETL.data.&lt;stream_id&gt;.&lt;table&gt;"]
+    OBJ_DST["target-object-store<br/>(Local / S3 / MinIO / R2)"]
+    META["Postgres<br/>(SQLx migrations & state)"]
+
+    PG_SRC --> NATS
+    AC --> NATS
+    CSV --> NATS
+    OBJ_SRC --> NATS
+    FAKE --> NATS
+    NATS --> OBJ_DST
+    OBJ_DST -.->|"state bookmark<br/>(post-write)"| META
 ```
 
 ## Workspace Crates
 
-| Crate | Binary | Purpose |
+| Crate | Role | Purpose |
 | --- | --- | --- |
-| `crates/dstreams` | `dstreams` | Core config/protocol types, NATS `StreamWriter`/`StreamListener`, pooled HTTP client, SQLx Postgres DAL & migrations, and CLI |
-| `crates/tap-acumatica` | `tap-acumatica` | Async Acumatica ERP REST tap with cookie-session auth, `$top`/`$skip` pagination, and batched NATS publishing |
-| `crates/target-object-store` | `target-object-store` | Object-store target powered by Apache `object_store` (Local filesystem, AWS S3, MinIO, Cloudflare R2) with Hive-style partitioning and post-write state persistence |
+| `crates/dstreams` | Core / CLI | Config & protocol types, NATS `StreamWriter`/`StreamListener`, pooled HTTP client, SQLx Postgres DAL & migrations |
+| `crates/tap-postgres` | Source | Read-only PostgreSQL tap with `information_schema` discovery (columns + PKs), strict identifier validation, `row_to_json` extraction, and incremental polling |
+| `crates/tap-acumatica` | Source | Async Acumatica ERP REST tap with cookie-session auth, `$top`/`$skip` pagination, and batched NATS publishing |
+| `crates/tap-csv` | Source | CSV tap with schema discovery, custom delimiters, scalar type inference, and batched NATS publishing |
+| `crates/tap-object-store` | Source | Object-store tap (Local FS, AWS S3, MinIO, R2) supporting `jsonl`, `json`, and `csv` with auto-detection |
+| `crates/tap-faker` | Source | Deterministic synthetic data generator (`users`, `orders`, `events`) for demos, CI, and load testing |
+| `crates/target-object-store` | Target | Object-store target powered by Apache `object_store` with Hive-style partitioning (`dt=YYYY-MM-DD/stream_id=<id>`) and post-write state updates |
 
 ## Current Status
 
@@ -26,116 +43,83 @@ flowchart LR
 | --- | --- |
 | SQLx schema & migrations (`migrations/0001_initial.sql`) | Ready |
 | NATS wire protocol (`StreamEnvelope`, `StreamWriter::write_batched`, `StreamListener`) | Ready |
-| `dstreams` CLI (`migrate`, `state`, `catalog`, config validation) | Ready (`discover`/`sync`/`tap`/`target` subcommands are framework stubs; use connector binaries directly) |
-| `tap-acumatica` (async `reqwest` + chunked NATS publishing) | Ready |
+| `tap-postgres`, `tap-csv`, `tap-object-store`, `tap-faker`, `tap-acumatica` | Ready |
 | `target-object-store` (Local FS & S3/MinIO/R2, `jsonl`/`json`) | Ready |
-| `target-postgres`, Parquet output, `tap-postgres` / `tap-faker` | Planned |
+| `dstreams` CLI (`migrate`, `state`, `catalog`) | Ready (`discover`/`sync`/`tap`/`target` orchestration stubs; run connector binaries directly) |
+| NATS JetStream durability, Parquet output, `target-postgres` | Planned |
 
 ## Quick Start
 
-### 1. Build the workspace
+### 1. Zero-infra local round-trip (`tap-faker → target-object-store → tap-object-store`)
 
 ```bash
-cargo build --workspace
-```
-
-### 2. Try `target-object-store` locally (no Docker required)
-
-Upload a sample JSON/JSONL payload straight to a local directory:
-
-```bash
-echo '[{"id":1,"name":"alice"},{"id":2,"name":"bob"}]' | \
+# Generate synthetic records and write them into a Hive-partitioned local data lake
+cargo run -p tap-faker -- generate --stream users --rows 25 | \
   cargo run -p target-object-store -- write \
     --config crates/target-object-store/example-config.local.json \
     --table users \
     --stream-id 1 \
     --input -
+
+# Discover and read them back
+cargo run -p tap-object-store -- discover \
+  --config crates/target-object-store/example-config.local.json
+cargo run -p tap-object-store -- read \
+  --config crates/target-object-store/example-config.local.json
 ```
 
-This writes a Hive-partitioned file under `./data/lake/raw/dstream/users/dt=YYYY-MM-DD/stream_id=1/<ulid>.jsonl` and prints the object key.
+### 2. PostgreSQL RDBMS tap (`tap-postgres`)
 
-### 3. Run the full local infrastructure stack (Postgres + NATS + MinIO)
+Uses `DATABASE_URL` or standard `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`/`PGPASSWORD` env vars (read-only):
+
+```bash
+export DATABASE_URL=postgres://user:pass@localhost:5432/mydb
+
+# Discover tables, column types, and primary keys
+cargo run -p tap-postgres -- discover --schema public
+
+# Read sample rows as JSONL
+cargo run -p tap-postgres -- read --table users --limit 5
+
+# Incremental read / publish to NATS
+cargo run -p tap-postgres -- sync \
+  --table users \
+  --stream-id 1 \
+  --replication-key updated_at \
+  --since 2026-01-01T00:00:00Z
+```
+
+### 3. CSV tap (`tap-csv`)
+
+```bash
+cargo run -p tap-csv -- discover --input data.csv --stream orders
+cargo run -p tap-csv -- read --input data.csv
+cargo run -p tap-csv -- sync --input data.csv --stream orders --stream-id 2
+```
+
+### 4. Full local infrastructure stack (Postgres + NATS + MinIO)
 
 ```bash
 cp .env.example .env
 docker compose up -d
-```
 
-Services:
-- **Postgres**: `localhost:5432` (`dstream` / `dstream`)
-- **NATS**: `localhost:4222` (monitoring: `http://localhost:8222`)
-- **MinIO S3 API**: `http://localhost:9000` (console: `http://localhost:9001`, bucket `dstream-lake` auto-created)
-
-Apply database migrations:
-
-```bash
 export DATABASE_URL=postgres://dstream:dstream@localhost:5432/dstream
-cargo run -p dstreams -- migrate
-```
-
-### 4. Stream from NATS to MinIO / S3
-
-Start the object-store target listener:
-
-```bash
 export NATS_URL=nats://localhost:4222
 export AWS_ACCESS_KEY_ID=minioadmin
 export AWS_SECRET_ACCESS_KEY=minioadmin
 
+cargo run -p dstreams -- migrate
+
+# Terminal 1: start object-store target listener (writes to MinIO)
 cargo run -p target-object-store -- listen \
   --config crates/target-object-store/example-config.minio.json \
   --stream-id 1 \
-  --table Customer \
+  --table users \
   --update-state
+
+# Terminal 2: publish synthetic batches to NATS
+cargo run -p tap-faker -- sync --stream users --stream-id 1 --rows 1000 --batch-size 250
 ```
-
-Run `tap-acumatica`:
-
-```bash
-# Static catalog discovery (no ERP connection needed)
-cargo run -p tap-acumatica -- discover
-
-# Extract & publish chunked envelopes to NATS
-cargo run -p tap-acumatica -- sync \
-  --config crates/tap-acumatica/example-config.json \
-  --source-connector-id 1 \
-  --target-connector-id 2
-```
-
-## Configuration
-
-### `target-object-store` (Local)
-
-```json
-{
-  "backend": {
-    "type": "local",
-    "path": "./data/lake"
-  },
-  "format": "jsonl",
-  "prefix": "raw/dstream",
-  "partition_by_date": true
-}
-```
-
-### `target-object-store` (AWS S3 / MinIO / R2)
-
-```json
-{
-  "backend": {
-    "type": "s3",
-    "bucket": "dstream-lake",
-    "region": "us-east-1",
-    "endpoint": "http://localhost:9000",
-    "allow_http": true
-  },
-  "format": "jsonl",
-  "prefix": "raw/dstream",
-  "partition_by_date": true
-}
-```
-
-Credentials can be provided via environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ENDPOINT_URL`) instead of placing them in config files.
 
 ## Development & Verification
 
